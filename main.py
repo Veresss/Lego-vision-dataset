@@ -7,68 +7,76 @@ import math
 import mathutils
 import os
 
-def create_infinite_background():
-    # 1. Alap sík hozása (elég nagy, hogy a görbület a leejtési zónán kívül maradjon)
-    bpy.ops.mesh.primitive_plane_add(size=8, location=(0, 0, 0))
-    bg = bpy.context.active_object
-    bg.name = "Infinite_Background"
+def create_infinite_background(floor_kind="random"):
+# 1. Alap sík hozása (elég nagy, hogy a görbület a leejtési zónán kívül maradjon)
+  bpy.ops.mesh.primitive_plane_add(size=8, location=(0, 0, 0))
+  bg = bpy.context.active_object
+  bg.name = "Infinite_Background"
 
-    # 2. BMesh használata a hátsó él extrudálásához és beveleléséhez
-    me = bg.data
-    bm = bmesh.new()
-    bm.from_mesh(me)
+  # 2. BMesh használata a hátsó él extrudálásához és beveleléséhez
+  me = bg.data
+  bm = bmesh.new()
+  bm.from_mesh(me)
 
-    # Megkeressük a hátsó élt (ahol a Y koordináta a legnagyobb)
-    max_y = max(v.co.y for v in bm.verts)
-    back_edges = [
-        e
-        for e in bm.edges
-        if all(abs(v.co.y - max_y) < 1e-5 for v in e.verts)
-    ]
+  # Megkeressük a hátsó élt (ahol a Y koordináta a legnagyobb)
+  max_y = max(v.co.y for v in bm.verts)
+  back_edges = [
+      e for e in bm.edges if all(abs(v.co.y - max_y) < 1e-5 for v in e.verts)
+  ]
 
-    # Extrudálás felfelé (+Z)
-    res = bmesh.ops.extrude_face_region(bm, geom=back_edges)
-    verts_extruded = [
-        elem for elem in res["geom"] if isinstance(elem, bmesh.types.BMVert)
-    ]
-    for v in verts_extruded:
-        v.co.z += 3  # Fal magassága
+  # Extrudálás felfelé (+Z)
+  res = bmesh.ops.extrude_face_region(bm, geom=back_edges)
+  verts_extruded = [
+      elem for elem in res["geom"] if isinstance(elem, bmesh.types.BMVert)
+  ]
+  for v in verts_extruded:
+    v.co.z += 3  # Fal magassága
 
-    # Bevel (lekerekítés) alkalmazása a hajlított átmenethez (y=2..4 között ível, középen sík marad)
-    bevel_edges = [
-        e
-        for e in bm.edges
-        if any(v in verts_extruded for v in e.verts)
-        and any(v.co.z < 1e-5 for v in e.verts)
-    ]
-    bmesh.ops.bevel(
-        bm, geom=bevel_edges, offset=2.0, segments=12, profile=0.5
+  # Bevel (lekerekítés) alkalmazása a hajlított átmenethez
+  bevel_edges = [
+      e
+      for e in bm.edges
+      if any(v in verts_extruded for v in e.verts)
+      and any(v.co.z < 1e-5 for v in e.verts)
+  ]
+  bmesh.ops.bevel(bm, geom=bevel_edges, offset=2.0, segments=12, profile=0.5)
+  bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+  # Változások visszaírása a mesh-be
+  bm.to_mesh(me)
+  bm.free()
+
+  # Shade Smooth engedélyezése a lágy felületért
+  for poly in me.polygons:
+    poly.use_smooth = True
+
+  # 3. Meglévő (pl. BlenderKit-ből behozott) hardwood / carpet anyag keresése és hozzárendelése
+  # (Nem hozunk létre új anyagot!)
+  hardwood_mats = [
+      m for m in bpy.data.materials if "hardwood" in m.name.lower()
+  ]
+  print(hardwood_mats)
+  carpet_mats = [m for m in bpy.data.materials if "carpet" in m.name.lower()]
+
+  chosen_mat = None
+  if floor_kind == "hardwood":
+    chosen_mat = random.choice(hardwood_mats) if hardwood_mats else None
+  elif floor_kind == "carpet":
+    chosen_mat = random.choice(carpet_mats) if carpet_mats else None
+  else:  # "random": padló (hardwood) vagy szőnyeg (carpet) közül választ
+    candidates = hardwood_mats + carpet_mats
+    chosen_mat = random.choice(candidates) if candidates else None
+
+  bg.data.materials.clear()
+  if chosen_mat:
+    bg.data.materials.append(chosen_mat)
+    print(f"BlenderKit anyag hozzárendelve: {chosen_mat.name}")
+  else:
+    print(
+        "Figyelem: Nem található betöltött 'hardwood' vagy 'carpet' anyag a"
+        " bpy.data.materials listában. Tölts be legalább egyet a BlenderKit"
+        " panelen!"
     )
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-
-    # Változások visszaírása a mesh-be
-    bm.to_mesh(me)
-    bm.free()
-
-    # Shade Smooth engedélyezése a lágy felületért
-    for poly in me.polygons:
-        poly.use_smooth = True
-
-    # 3. Anyag és véletlenszerű színek hozzáadása
-    mat = bpy.data.materials.new(name="Infinite_Bg_Mat")
-    mat.use_nodes = True
-    bg.data.materials.append(mat)
-
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-
-    # Pasztell vagy semleges színek generálása
-    r = random.uniform(0.3, 0.9)
-    g = random.uniform(0.3, 0.9)
-    b = random.uniform(0.3, 0.9)
-
-    bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.5  # Semleges matt felület
-
 
 def delete_mesh_objects():
     if bpy.context.scene.rigidbody_world is not None:
@@ -121,98 +129,6 @@ def create_containment_box(half_size=0.8, wall_height=5.5, wall_thickness=0.2):
         wall.rigid_body.use_margin = True
         wall.rigid_body.collision_margin = 0.001
         wall.rigid_body.restitution = 0.1
-
-def create_procedural_floor_texture(object_name):
-  # 1. Megkeressük az objektumot
-  obj = bpy.data.objects.get(object_name)
-  if not obj:
-    print(f"Hiba: A(z) '{object_name}' nevű objektum nem található!")
-    return
-
-  # 2. Új anyag létrehozása node-okkal
-  mat = bpy.data.materials.new(name=f"{object_name}_Procedural_Mat")
-  mat.use_nodes = True
-  obj.data.materials.clear()
-  obj.data.materials.append(mat)
-
-  nodes = mat.node_tree.nodes
-  links = mat.node_tree.links
-
-  # Alap Principled BSDF node lekérése
-  bsdf = nodes.get("Principled BSDF")
-
-  # 3. Szükséges node-ok létrehozása a változatosabb, élénkebb textúrához
-  tex_coord = nodes.new(type="ShaderNodeTexCoord")
-  mapping = nodes.new(type="ShaderNodeMapping")
-
-  # Voronoi textúra a dinamikusabb, természetes kő-/csempe-/padlóhatásért
-  voronoi_tex = nodes.new(type="ShaderNodeTexVoronoi")
-  voronoi_tex.feature = "F1"
-  voronoi_tex.inputs["Scale"].default_value = (
-      8.0  # Sűrűbb, részletesebb mintázat
-  )
-
-  # Zaj textúra a finomabb egyenetlenségekhez
-  noise_tex = nodes.new(type="ShaderNodeTexNoise")
-  noise_tex.inputs["Scale"].default_value = 15.0
-  noise_tex.inputs["Detail"].default_value = 10.0
-
-  # Keverő node, hogy a két textúra kombinálódjon (élénkebb struktúra)
-  mix_rgb = nodes.new(type="ShaderNodeMix")
-  mix_rgb.data_type = "RGBA"
-  mix_rgb.blend_type = "OVERLAY"
-  mix_rgb.inputs["Factor"].default_value = 0.4
-
-  # Színátmenet (Color Ramp) az élénkebb, kontrasztosabb színekért
-  color_ramp = nodes.new(type="ShaderNodeValToRGB")
-
-  # Dinamikusabb, kevésbé fakó (élénkebb) alapszínek generálása
-  base_r = random.uniform(0.1, 0.8)
-  base_g = random.uniform(0.1, 0.8)
-  base_b = random.uniform(0.1, 0.8)
-
-  color_ramp.color_ramp.elements[0].color = (
-      base_r * 0.3,
-      base_g * 0.3,
-      base_b * 0.3,
-      1.0,
-  )
-  color_ramp.color_ramp.elements[1].color = (
-      min(base_r * 1.6, 1.0),
-      min(base_g * 1.6, 1.0),
-      min(base_b * 1.6, 1.0),
-      1.0,
-  )
-
-  # Bump node a markánsabb, életszerűbb felületi 3D hatásért
-  bump = nodes.new(type="ShaderNodeBump")
-  bump.inputs["Strength"].default_value = (
-      0.6  # Kifejezőbb domborzat, megszűnik a műanyag hatás
-  )
-
-  # 4. Csomópontok összekötése
-  links.new(tex_coord.outputs["UV"], mapping.inputs["Vector"])
-  links.new(mapping.outputs["Vector"], voronoi_tex.inputs["Vector"])
-  links.new(mapping.outputs["Vector"], noise_tex.inputs["Vector"])
-
-  links.new(voronoi_tex.outputs["Distance"], mix_rgb.inputs[6])
-  links.new(noise_tex.outputs["Fac"], mix_rgb.inputs[7])
-
-  links.new(mix_rgb.outputs[2], color_ramp.inputs["Fac"])
-  links.new(color_ramp.outputs["Color"], bsdf.inputs["Base Color"])
-
-  # Domborzat és érdesség finomítása a valósághű megjelenésért
-  links.new(voronoi_tex.outputs["Distance"], bump.inputs["Height"])
-  links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-
-  bsdf.inputs["Roughness"].default_value = (
-      0.5  # Kiegyensúlyozottabb fényvisszaverődés
-  )
-
-  print(
-      f"Élénkebb procedurális textúra sikeresen alkalmazva erre:"
-      f" {object_name}"
-  )
 
 def setup_dynamic_lighting():
   # 1. Korábbi dinamikus fények törlése
@@ -463,8 +379,7 @@ def mass_import(half_size=0.8, item_count=10):
 # Futtatás
 BOX_HALF_SIZE = 0.8
 delete_mesh_objects()
-create_infinite_background()
-create_procedural_floor_texture("Infinite_Background")
+create_infinite_background(floor_kind="random")
 create_containment_box(half_size=BOX_HALF_SIZE, wall_height=5.5, wall_thickness=0.2)
 setup_dynamic_lighting()
 
